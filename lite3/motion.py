@@ -30,6 +30,7 @@ TILT_LIMIT_DEG = 30.0
 # the bridge lets raw velocities through again 0.5 s after the last one. Silent
 # this long once moving: he is no longer guarded.
 AVOIDER_SILENT_S = 0.5
+AVOIDER_START_S = 20.0   # from starting the service to its first corrected velocity
 
 
 def clamp(v, limit):
@@ -69,6 +70,9 @@ class Motion:
         if not voa():
             voa(True)
         self.wait_cloud()
+        # it takes a few seconds after starting before its first corrected velocity
+        if not self._wait(lambda: time.monotonic() - self._node.corrected_time < AVOIDER_SILENT_S, AVOIDER_START_S):
+            raise Lite3Error('the obstacle avoider (voa) is not answering: see journalctl -u voa_ros2')
         return True
 
     def _safety(self, since, guarded):

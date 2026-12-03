@@ -138,8 +138,8 @@ def check_motion():
     assert r['reason'].startswith('lost the depth stream') and halted and r['moved'] < 0.5, r
     r, halted, _ = run(lambda b: b.walk(5.0), Lite3, at=(1.0, lambda w: setattr(w, 'voa_stopped', w.t)))
     assert r['reason'].startswith('the obstacle avoider') and halted and r['moved'] < 0.5, r
-    r, halted, _ = run(lambda b: b.walk(0.5), Lite3, voa_stopped=-5.0)      # its first answer may take a moment
-    assert r['reason'].startswith('the obstacle avoider'), r
+    r, _, sent = run(lambda b: b.walk(0.5), Lite3, voa_stopped=-5.0)        # never answers: he does not set off
+    assert isinstance(r, Lite3Error) and 'not answering' in str(r) and not sent, r
     r, halted, _ = run(lambda b: b.walk(0.5, force=True), Lite3, cloud_stopped=-5.0, voa_stopped=-5.0)     # force: no avoider
     assert r['reason'] == 'target reached' and halted, r
     # cancel() from another thread ends any motion

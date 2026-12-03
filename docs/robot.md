@@ -82,6 +82,24 @@ computer while pressing the button in the app. "Third-party" is
 Backflip (`0x21010502`) is left out on purpose. `udp.py` also lists known
 codes that are not used.
 
+**The app's Obstacle Avoidance switch** (recorded 2026-12-03, `report/voa_app_switch.pcap` in
+the stack repo) is not sent to the motion computer. The handheld sends 12-byte messages
+straight to the vendor's `jetson2app` on the perception computer, UDP port 43899, forwarded by
+the motion computer, so they arrive from 192.168.1.120:43893:
+
+| Bytes | Code | Sent |
+|---|---|---|
+| `ab75ab7b 0014 1a63 09210121` | `0x21012109`, off | alone for Off; first for On |
+| `ab75ab7b 0014 da62 09210121` | `0x21012109`, on | 0.1 s after the off message, for On |
+| `ab75ab7b 0014 1663 0d210121` | `0x2101210D`, query | 2 s later; answered `ab7bab75 0014 8455 0d210121` whatever the state |
+
+The two bytes before the code differ by the value (0x40 for on). On, `jetson2app` starts
+`realsense_ros2` and `voa_ros2`, restarting VOA if it was up. Off stops **both** VOA and the
+depth camera, so pressing it while Nav2 runs takes Nav2's camera away. Sent from the perception
+computer (any port, port 43893 too) or from the motion computer, the same bytes were ignored, with no
+answer, so `jetson2app` seems to accept only the app's own address and port. The SDK therefore
+starts `voa_ros2` with `systemctl` (`lite3.depth.voa`), which leaves the camera up when VOA stops.
+
 ## The state number (`basic`)
 
 | basic | Meaning | Can it be commanded? |
