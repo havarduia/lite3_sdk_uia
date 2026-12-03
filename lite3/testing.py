@@ -2,7 +2,7 @@
 
     from lite3 import Lite3
     from lite3.testing import PACKETS, run
-    result, halted, twists = run(lambda bot: bot.walk(0.5, stop_distance=None), Lite3)
+    result, halted, twists = run(lambda bot: bot.walk(0.5), Lite3)
 
 World stands in for the ROS node: a pose that follows the last Twist exactly,
 on a clock that only sleep() moves. Nothing leaves the process.
@@ -10,6 +10,7 @@ on a clock that only sleep() moves. Nothing leaves the process.
 import math
 import time
 
+from . import depth
 from . import state as S
 from . import udp
 
@@ -19,8 +20,11 @@ PACKETS = []     # every (code, value) sent over UDP during the last run()
 class World:
     """at=(seconds, fn(world)) is something that happens on the way."""
     state = {'basic': S.STANDING, 'battery': 80}
-    cloud, tilt, stick_time, at = None, (0.0, 0.0), -1.0, None
-    cloud_time = 0.0
+    cloud, tilt, stick_time, at = object(), (0.0, 0.0), -1.0, None
+    cloud_time = property(lambda self: self.t if self.cloud_stopped is None else self.cloud_stopped)
+    cloud_stopped = None     # the camera's last frame time; None: it keeps sending
+    corrected_time = property(lambda self: self.t if self.voa_stopped is None else self.voa_stopped)
+    voa_stopped = None       # the same for the obstacle avoider's velocities
     us_front = us_rear = None
     odom_time = property(lambda self: self.odom_stopped or self.t)     # fresh until it stops
     odom_stopped = None
@@ -59,12 +63,13 @@ def run(move, bot_class, world_class=World, **setup):
         PACKETS.append((code, value))
         w.on_packet(code, value)
 
-    real = time.monotonic, time.sleep, udp.send     # the motion code times everything on the monotonic clock
-    time.monotonic, time.sleep, udp.send = (lambda: w.t), w.sleep, send
+    # the motion code times everything on the monotonic clock; services (the avoider) are up
+    real = time.monotonic, time.sleep, udp.send, depth.service
+    time.monotonic, time.sleep, udp.send, depth.service = (lambda: w.t), w.sleep, send, (lambda unit, on=None: True)
     try:
         r = move(bot)
     except Exception as e:
         r = e
     finally:
-        time.monotonic, time.sleep, udp.send = real
+        time.monotonic, time.sleep, udp.send, depth.service = real
     return r, set(w.sent[-20:]) == {(0.0, 0.0, 0.0)}, w.sent

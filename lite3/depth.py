@@ -1,8 +1,11 @@
-"""depth - obstacle ranges from the RealSense point cloud. Mixed into Lite3.
+"""depth - the depth camera, the vendor obstacle avoider, and ranges from the cloud. Mixed into Lite3.
+
+Walking stops for obstacles in the vendor's obstacle avoider (voa), not here:
+while it runs, it corrects every velocity on its way to the robot. These are
+readings only:
 
     bot.scan()        [(bearing_deg, range_m or None), ...], +ve = LEFT
     bot.clearance()   nearest obstacle in the path ahead, metres
-    bot.side_clear()  (left, right) nearest, for turning
 """
 import math
 import struct
@@ -12,6 +15,7 @@ import time
 from .udp import Lite3Error
 
 CAMERA_SERVICE = 'realsense_ros2.service'
+VOA_SERVICE = 'voa_ros2.service'
 
 
 def service(unit, on=None):
@@ -34,28 +38,18 @@ def camera(on=None):
     seconds, so judge it by frames (Lite3.wait_cloud)."""
     return service(CAMERA_SERVICE, on)
 
+
+def voa(on=None):
+    """The vendor obstacle avoider's service. Its drop-in binds it to the camera:
+    starting it starts the camera, stopping the camera stops it."""
+    return service(VOA_SERVICE, on)
+
 # --- camera mounting, from voa/launch/voa_launch.py ---
 # The 20 degree nose-down pitch is real: ignore it and the floor reads as a wall.
 CAM_PITCH, CAM_X, CAM_Z = 0.34907, 0.25489, 0.07249
 STAND_HEIGHT = 0.33
 FLOOR_MARGIN, CEILING = 0.08, 0.60
 MIN_VALID, MAX_RANGE = 0.15, 4.0
-DEPTH_SAMPLE_S = 0.25   # scan() walks the whole cloud: 4 Hz, not every 50 ms control cycle
-
-
-def sampled(read, value=None):
-    """read() for a control loop: the returned function calls it at most every
-    DEPTH_SAMPLE_S and gives the last answer in between. With `value` (a
-    reading just taken) the first call is not due until DEPTH_SAMPLE_S from now."""
-    last = {'t': 0.0 if value is None else time.monotonic(), 'v': value}
-
-    def get():
-        now = time.monotonic()
-        if now - last['t'] >= DEPTH_SAMPLE_S:
-            last['t'], last['v'] = now, read()
-        return last['v']
-
-    return get
 
 
 CLOUD_STALE_S = 1.0     # the newest cloud older than this: the camera has stopped (it sends 10+ a second)
@@ -130,14 +124,6 @@ class Depth:
             if abs(r * math.sin(math.radians(bearing))) <= half_width:
                 near = min(near, r * math.cos(math.radians(bearing)))
         return near
-
-    def side_clear(self, bins=None):
-        """(left, right): nearest obstacle range in each half of the depth
-        view, inf if none. Compare with TURN_SWEEP before turning that way."""
-        bins = bins if bins is not None else self.scan()
-        left = min((r for b, r in bins if r is not None and b > 0), default=float('inf'))
-        right = min((r for b, r in bins if r is not None and b < 0), default=float('inf'))
-        return left, right
 
     def scan_text(self, fov_deg=45, bin_deg=5):
         rows = self.scan(fov_deg, bin_deg)

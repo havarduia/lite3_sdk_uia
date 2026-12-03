@@ -87,23 +87,36 @@ python3 -m lite3 play OKstandup
 Sound files (`bot.play_file()`) are converted here, so they need `ffmpeg` on
 the perception computer.
 
-## 5. The depth camera service
+## 5. The depth camera and obstacle avoider services
 
-`walk()` uses the RealSense depth camera to stop for obstacles, so the camera
-must be streaming. The SDK starts and stops its service with `sudo -n
-systemctl`, allowed without a password by one sudoers entry:
+Motion calls rely on the vendor's obstacle avoider (`voa_ros2`), which needs the
+RealSense depth camera streaming. The SDK starts and stops both services with
+`sudo -n systemctl`, allowed without a password by one sudoers entry:
 
 ```bash
 sudo tee /etc/sudoers.d/lite3-camera > /dev/null <<'END'
 ysc ALL=(root) NOPASSWD: /usr/bin/systemctl start realsense_ros2.service, \
-                         /usr/bin/systemctl stop realsense_ros2.service
+                         /usr/bin/systemctl stop realsense_ros2.service, \
+                         /usr/bin/systemctl start voa_ros2.service, \
+                         /usr/bin/systemctl stop voa_ros2.service
 END
 sudo chmod 0440 /etc/sudoers.d/lite3-camera && sudo visudo -c
 python3 -c "from lite3.depth import camera; print(camera(True))"   # True
 python3 -m lite3 scan            # a bar per direction, nearest obstacle
 ```
 
-`walk(distance, stop_distance=None)` walks without the camera.
+`voa_ros2` must start the camera too, and stop when the camera stops (the
+avoider is blind without it), with a drop-in:
+
+```bash
+sudo mkdir -p /etc/systemd/system/voa_ros2.service.d
+printf '[Unit]\nBindsTo=realsense_ros2.service\nAfter=realsense_ros2.service\n' |
+  sudo tee /etc/systemd/system/voa_ros2.service.d/override.conf && sudo systemctl daemon-reload
+```
+
+The vendor's `voa.yaml` named a node that does not exist, so none of its
+settings applied, and the idle handheld's zeros overwrote every ROS velocity:
+`patches/` has the fix. `walk(distance, force=True)` walks without the avoider.
 
 ## 6. The front camera
 

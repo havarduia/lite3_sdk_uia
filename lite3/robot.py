@@ -92,6 +92,7 @@ class RobotNode(Node):
         self.us_front = self.us_rear = None
         self.tilt = None            # (roll, pitch) in degrees
         self.stick_time = 0.0       # last time an app stick was pushed
+        self.corrected_time = 0.0   # last velocity from the obstacle avoider (voa)
         self.create_subscription(Int32MultiArray, '/robot_state_debug',
                                  self._state_cb, 1)
         self.create_subscription(Odometry, odom_topic, self._odom_cb, 1)
@@ -107,6 +108,8 @@ class RobotNode(Node):
                                  lambda m: setattr(self, 'us_front', m.data), 1)
         self.create_subscription(Imu, '/imu/data', self._imu_cb, 1)
         self.create_subscription(Twist, '/handle_state', self._handle_cb, best)
+        self.create_subscription(Twist, '/cmd_vel_corrected',
+                                 lambda m: setattr(self, 'corrected_time', time.monotonic()), best)
 
     def _state_cb(self, m):
         self.state = parse(m.data)

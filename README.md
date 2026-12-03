@@ -9,7 +9,7 @@ from lite3 import Lite3
 with Lite3() as bot:
     with bot.upright():          # heartbeat, stand up; lies down again on the way out
         print(bot.battery, bot.ultrasound)
-        bot.walk(1.0)            # metres, stops for obstacles the depth camera sees
+        bot.walk(1.0)            # metres; the vendor's obstacle avoider stops him
         bot.turn_deg(90)         # positive is left
 ```
 

@@ -8,7 +8,7 @@ import time
 
 from geometry_msgs.msg import Twist
 
-from .depth import sampled
+from .depth import voa
 from .udp import Lite3Error
 
 MAX_SPEED = 0.6          # m/s
@@ -25,6 +25,11 @@ TURN_SETTLE_S = 0.5
 
 # Roll or pitch past this aborts any motion call. Raise it before trying a slope.
 TILT_LIMIT_DEG = 30.0
+
+# The avoider sends a corrected velocity with every odometry message (50 Hz), and
+# the bridge lets raw velocities through again 0.5 s after the last one. Silent
+# this long once moving: he is no longer guarded.
+AVOIDER_SILENT_S = 0.5
 
 
 def clamp(v, limit):
@@ -54,7 +59,19 @@ class Motion:
             self._drive()
             time.sleep(0.02)
 
-    def _safety(self, since):
+    def _require_avoider(self, force):
+        """The vendor obstacle avoider (voa) corrects every velocity sent while it runs:
+        ahead it steers round or stops for what the depth camera sees, backing up it
+        slows and stops on the rear sonar. Started here if it is down. Returns
+        whether it guards this motion; force moves without it."""
+        if force:
+            return False
+        if not voa():
+            voa(True)
+        self.wait_cloud()
+        return True
+
+    def _safety(self, since, guarded):
         """A reason to stop every motion call, whatever it is doing."""
         if self._node.stick_time > since:
             return 'handheld took over - stopped'
@@ -62,6 +79,12 @@ class Motion:
             return 'cancelled - stopped'
         if not self._odom_fresh():
             return 'odometry stopped arriving - stopped'
+        if guarded:
+            now = time.monotonic()
+            if not self.cloud_fresh():
+                return 'lost the depth stream - stopped rather than walking blind'
+            if now - since > AVOIDER_SILENT_S and now - self._node.corrected_time > AVOIDER_SILENT_S:
+                return 'the obstacle avoider (voa) stopped answering - stopped'
         t = self._node.tilt
         if t and max(abs(t[0]), abs(t[1])) > TILT_LIMIT_DEG:
             return 'body tilted %.0f deg roll / %.0f deg pitch - stopped' % t
@@ -74,6 +97,7 @@ class Motion:
         """
         self._require_battery(force)
         self._require_standing()
+        guarded = self._require_avoider(force)
         self.auto()
         self.wait_pose()
         start = self.pose
@@ -82,7 +106,7 @@ class Motion:
         reason = 'time limit'
         try:
             while time.monotonic() < deadline:
-                stop = self._safety(began)
+                stop = self._safety(began, guarded)
                 if stop is None:
                     stop = cycle(start)
                 if stop is not None:
@@ -93,14 +117,12 @@ class Motion:
             time.sleep(0.5)
         return {'reason': reason, 'start': start, 'end': self.pose}
 
-    def _run(self, vx, vy, wz, done, limit, force, abort=None):
-        """Drive at a fixed velocity until done(start, pose), the time limit,
-        or abort() returns a reason."""
+    def _run(self, vx, vy, wz, done, limit, force):
+        """Drive at a fixed velocity until done(start, pose) or the time limit."""
         def cycle(start):
             self._drive(vx, vy, wz)
             time.sleep(0.05)
-            return (abort() if abort else None) or (
-                'target reached' if done(start, self.pose) else None)
+            return 'target reached' if done(start, self.pose) else None
 
         return self._loop(cycle, limit, force)
 
@@ -131,42 +153,15 @@ class Motion:
             raise Lite3Error('speed must be in (0, %s] m/s' % MAX_SPEED)
         return speed
 
-    def walk(self, distance, speed=0.15, stop_distance=0.6, force=False):
-        """Walk `distance` metres (negative = backward). Blocking. Stops early for
-        anything the depth camera sees within stop_distance (None = walk blind);
-        the result's 'reason' says why it stopped. Backing up is always blind.
+    def walk(self, distance, speed=0.15, force=False):
+        """Walk `distance` metres (negative = backward). Blocking. The obstacle avoider
+        may steer him round something ahead, or stop him (reason 'time limit').
         """
         speed = self._speed(speed)
         vx = math.copysign(speed, distance)
         target = abs(distance)
-        abort = None
-        if stop_distance is not None:
-            # Posture first: lying down, the camera sees floor and reports an obstacle.
-            self._require_standing()
-            if distance < 0:
-                print('NOTE: the depth camera only looks forward - backing up '
-                      'is unguarded')
-            else:
-                # Fail before moving rather than stopping one cycle in.
-                here = self.clearance()
-                if here <= stop_distance:
-                    raise Lite3Error(
-                        'obstacle already at %.2f m, inside the %.2f m stop '
-                        'distance. Refusing to start.' % (here, stop_distance))
-                clear = sampled(self.clearance, here)
-
-                def blocked():
-                    try:
-                        c = clear()
-                    except Lite3Error:
-                        return 'lost the depth stream - stopped rather than ' \
-                               'walking blind'
-                    return 'obstacle at %.2f m' % c if c <= stop_distance else None
-
-                abort = blocked
-
         r = self._run(vx, 0.0, 0.0, lambda s, p: dist(s, p) >= target,
-                      target / speed + 10.0, force, abort)
+                      target / speed + 10.0, force)
         r['moved'] = dist(r['start'], r['end'])
         return r
 
@@ -181,8 +176,7 @@ class Motion:
     def turn(self, radians, rate=0.4, force=False, guard=True):
         """Turn in place by `radians` relative to the current heading. Positive is
         left; any magnitude, beyond a full revolution too. With guard, refuses
-        (turned 0) a turn turn_blocked() objects to, and stops if the depth
-        camera sees something on the side he turns to.
+        (turned 0) a turn turn_blocked() objects to.
         """
         rate = min(abs(rate), MAX_YAW_RATE)
         if not rate > 0:
@@ -203,31 +197,13 @@ class Motion:
             acc['prev'] = p[2]
             return abs(acc['total']) >= stop_at
 
-        abort = None
         if guard:
             why = self.turn_blocked(radians)
             if why:
                 p = self.pose
                 return {'reason': why, 'start': p, 'end': p, 'turned': 0.0}
-            if not self.cloud_fresh():
-                print('NOTE: no depth stream - turning without the side check')
-            else:
-                side = 0 if radians > 0 else 1          # left, right
-                sides = sampled(self.side_clear)
 
-                def blocked():
-                    try:
-                        near = sides()[side]
-                    except Lite3Error:
-                        return 'lost the depth stream - stopped turning'
-                    if near < TURN_SWEEP:
-                        return 'obstacle %.2f m to the %s - stopped turning' % (
-                            near, ('left', 'right')[side])
-                    return None
-
-                abort = blocked
-
-        r = self._run(0.0, 0.0, wz, done, target / rate + 10.0, force, abort)
+        r = self._run(0.0, 0.0, wz, done, target / rate + 10.0, force)
         # Let the coast finish, then count it, so turned is where he settled.
         time.sleep(TURN_SETTLE_S)
         p = self._node.odom
